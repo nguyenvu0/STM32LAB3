@@ -1,0 +1,14 @@
+display.c:14:20:gpio_led_write	24	static
+display.c:19:6:displayLED_RED	24	static
+display.c:25:6:displayLED_YELLOW	24	static
+display.c:31:6:displayLED_GREEN	24	static
+display.c:39:13:writeBCD	32	static
+display.c:50:6:display_BCD_2digits	48	static
+display.c:66:6:displayLED7SEG_MODE	24	static
+display.c:73:6:displayLED7SEG_LEFT	16	static
+display.c:80:6:displayLED7SEG_TOP	16	static
+display.c:88:6:displayNormalMode	8	static
+display.c:102:6:displayMode2_Red	8	static
+display.c:110:6:displayMode3_Yellow	8	static
+display.c:118:6:displayMode4_Green	8	static
+display.c:127:6:display_init	8	static

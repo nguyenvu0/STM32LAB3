@@ -1,0 +1,4 @@
+input_processing.c:18:13:all_led_off	8	static
+input_processing.c:27:6:fsm_for_input_processing	8	static
+input_processing.c:58:6:fsm_auto_mode	8	static
+input_processing.c:184:6:fsm_modify_mode	24	static

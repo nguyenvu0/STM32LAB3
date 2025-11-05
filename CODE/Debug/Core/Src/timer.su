@@ -1,0 +1,3 @@
+timer.c:9:6:setTimer1	16	static
+timer.c:14:6:setTimer2	16	static
+timer.c:19:6:timer_run_fromISR	4	static

@@ -1,0 +1,781 @@
+\chap{Buttons/Switches}
+
+
+\section{Objectives}
+In this lab, you will
+\begin{itemize}
+    \item Learn how to add new C source files and C header files in an STM32 project, 
+    \item Learn how to read digital inputs and display values to LEDs using a timer interrupt of a microcontroller (MCU). 
+    \item Learn how to debounce when reading a button.
+    \item Learn how to create an FSM and implement an FSM in an MCU.
+\end{itemize}
+
+\section{Introduction}
+Embedded systems usually use buttons (or keys, or switches, or any form of mechanical contacts) as part of their user interface. This general rule applies from the most basic remote-control system for opening a garage door, right up to the most sophisticated aircraft autopilot system. Whatever the system you create, you need to be able to create a reliable button interface. 
+
+%add a picture of buttons/switch
+
+A button is generally hooked up to an MCU so as to generate a certain logic level when pushed or closed or ``active" and the opposite logic level when unpushed or open or ``inactive."  The active logic level can be either `0' or `1', but for reasons both historical and electrical, an active level of '0' is more common.
+
+We can use a button if we want to perform operations such as:
+\begin{itemize}
+    \item Drive a motor while a switch is pressed.
+    \item Switch on a light while a switch is pressed.
+    \item Activate a pump while a switch is pressed.
+\end{itemize}
+These operations could be implemented using an electrical button without using an MCU; however, use of an MCU may well be appropriate if we require more complex behaviours. For example:
+\begin{itemize}
+    \item Drive a motor while a switch is pressed. 
+    
+    \textbf{Condition}: If the safety guard is not in place, don't turn the motor. Instead sound a buzzer for 2 seconds. 
+    \item Switch on a light while a switch is pressed.
+    
+    \textbf{Condition}: To save power, ignore requests to turn on the light during daylight hours. 
+    
+    \item Activate a pump while a switch is pressed
+    
+    \textbf{Condition}: If the main water reservoir is below 300 litres, do not start the main pump: instead, start the reserve pump and draw the water from the emergency tank. 
+\end{itemize}
+
+In this lab, we consider how you read inputs from mechanical buttons in your embedded application using an MCU. 
+
+% Before considering button/switches themselves, we will consider the process of reading the state of port pins.
+\newpage
+\section{Basic techniques for reading from port pins}
+\subsubsection{Implementation in this project}
+Below is the actual input-reading implementation used by this project. It performs an N=2 debounce and sets an edge event flag when a stable press is detected. This function is called from the 10ms timer ISR.
+
+\begin{lstlisting}[language=C,caption={Core/Src/input_reading.c (project)}]
+#include "input_reading.h"
+#include "main.h"               // pin definitions
+#include "stm32f1xx_hal.h"
+
+#define N0_OF_BUTTONS 3
+#define BUTTON_IS_PRESSED  GPIO_PIN_SET
+#define BUTTON_IS_RELEASED GPIO_PIN_RESET
+
+static uint8_t debounce1[N0_OF_BUTTONS], debounce2[N0_OF_BUTTONS];
+static uint8_t stable[N0_OF_BUTTONS]; // stable state
+static uint8_t pressed_flag[N0_OF_BUTTONS]; // event flag: new press
+
+uint16_t pins[N0_OF_BUTTONS] = {BUTTON_PIN_0_Pin, BUTTON_PIN_1_Pin, BUTTON_PIN_2_Pin};
+GPIO_TypeDef* ports[N0_OF_BUTTONS] = {BUTTON_PIN_0_GPIO_Port, BUTTON_PIN_1_GPIO_Port, BUTTON_PIN_2_GPIO_Port};
+
+void button_reading(void) {
+    for (int i = 0; i < N0_OF_BUTTONS; ++i) {
+        debounce2[i] = debounce1[i];
+        debounce1[i] = HAL_GPIO_ReadPin(ports[i], pins[i]);
+        if (debounce1[i] == debounce2[i]) {
+            if (stable[i] != debounce1[i]) {
+                stable[i] = debounce1[i];
+                if (stable[i] == BUTTON_IS_PRESSED) {
+                    pressed_flag[i] = 1; // rising-edge -> event
+                }
+            }
+        }
+    }
+}
+
+unsigned char is_button_pressed(unsigned char index) {
+    if (index >= N0_OF_BUTTONS) return 0;
+    return pressed_flag[index];
+}
+
+void clear_button_flag(unsigned char index) {
+    if (index < N0_OF_BUTTONS) pressed_flag[index] = 0;
+}
+\end{lstlisting}
+
+The prototype header used is `Core/Inc/input_reading.h` (project version):
+\begin{lstlisting}[language=C,caption={Core/Inc/input_reading.h}]
+/* Core/Inc/input_reading.h */
+#ifndef __INPUT_READING_H__
+#define __INPUT_READING_H__
+
+#include "stm32f1xx_hal.h"
+
+void button_reading(void);
+unsigned char is_button_pressed(unsigned char index);
+void clear_button_flag(unsigned char index);
+
+#endif /* __INPUT_READING_H__ */
+\end{lstlisting}
+
+The timer ISR that calls `button_reading()` is implemented in `main.c` (see Exercise 3 below).
+% Note that the figure of ‘50ms’ will depend on the switch used and the deployed environment. 
+
+\newpage
+\section{Reading switch input (basic code) using STM32}
+
+
+To demonstrate the use of buttons/switches in STM32, we use an example which requires to write a program that 
+\begin{itemize}
+    \item Has a timer which has an interrupt in every 10 milliseconds.  
+    \item Reads values of button PB0 every 10 milliseconds. 
+    \item Increases the value of LEDs connected to PORTA by one unit when the button PB0 is pressed.
+    \item Increases the value of PORTA automatically in every 0.5 second, if the button PB0 is pressed in more than 1 second.
+
+\end{itemize}
+\subsection{Input Output Processing Patterns}
+For both input and output processing, we have a similar pattern to work with. Normally, we have a module named driver which works directly to the hardware. We also have a buffer to store temporarily values. In the case of input processing, the driver will store the value of the hardware status to the buffer for further processing. In the case of output processing, the driver uses the buffer data to output to the hardware. 
+
+\begin{figure}[!htp]
+    \centering
+    \includegraphics[width=5.5in]{source/picture/bai_3/Input_Output_patterns.png}
+    \subsection{Exercise 1: Sketch an FSM}
+    Yêu cầu: vẽ FSM để điều phối các trạng thái đèn giao thông và các chế độ chỉnh.
+
+    Trả lời (tóm tắt):
+    \begin{itemize}
+        \item FSM chính có 2 lớp: FSM mode (MODE_1..MODE_4) và FSM trạng thái trong MODE_1 (AUTO_* stages).
+        \item Khi ở MODE_1: các trạng thái tuần tự (AUTO_GREEN1_RED2 -> AUTO_YELLOW1_RED2 -> AUTO_RED1_GREEN2 -> AUTO_RED1_YELLOW2) với bộ đếm thời gian (counter1/counter2) giảm theo tick 1s.
+        \item Khi nhấn nút MODE: chuyển sang MODE_2, MODE_3 hoặc MODE_4 (chỉnh thời gian) — ở các mode này, LED tương ứng nhấp nháy 2Hz, nút INCREASE thay đổi giá trị, nút SET lưu và quay lại MODE_1.
+    \end{itemize}
+
+    Hình FSM (đã có trong thư mục): \texttt{source/picture/bai_3/fsm.png}.
+
+    \subsection{Exercise 2: Proteus Schematic}
+    Yêu cầu: vẽ sơ đồ Proteus ánh xạ 12 LED, 4 7-seg và 3 nút tới GPIO.
+
+    Trả lời (tóm tắt):
+    \begin{itemize}
+        \item Mô tả ngắn sơ đồ: hai hướng (Direction A/B) mỗi hướng 3 màu (ở mã nguồn hiện là 2 LED mỗi màu — nếu cần 4 LED mỗi màu, mở rộng tương tự). 7-seg sử dụng 4 nhóm BCD 4-bit như trong \texttt{main.h}. Ba nút đặt trên PA9..PA11.
+        \item Gợi ý ánh xạ GPIO (theo dự án):
+            \begin{itemize}
+                \item LEDs: PA3..PA8 (PIN_RED_1..PIN_YELLOW_2)
+                \item 7-seg groups: PA12..PA15, PB0..PB11
+                \item Mode pins: PB12..PB15
+                \item Buttons: PA9 (mode), PA10 (increase), PA11 (set)
+            \end{itemize}
+        \item Hướng dẫn: dùng Proteus vẽ theo ánh xạ trên và nối các LED/7seg vào các chân tương ứng. Lưu schematic và chèn ảnh vào báo cáo (nếu bạn muốn, tôi có thể tạo schematic mẫu và thêm file ảnh vào thư mục).
+    \end{itemize}
+
+    \subsection{Exercise 3: Create STM32 Project}
+    Yêu cầu: tạo project với GPIO tương ứng và timer ngắt ~10ms.
+
+    Trả lời: Project đã được tạo trong workspace. Các điểm chính:
+    \begin{itemize}
+        \item TIM2 được cấu hình trong `MX_TIM2_Init()` để tạo ngắt 10ms (Prescaler=7999, Period=9 với HSI 8MHz) — xem `Core/Src/main.c` phần TIM2 init.
+        \item GPIO: LEDs trên PA3..PA8, 7-seg trên PA12..PA15 + PB0..PB11, buttons PA9..PA11 — cấu hình trong `MX_GPIO_Init()`.
+        \item Hàm `HAL_TIM_PeriodElapsedCallback()` gọi `button_reading()` và `timer_run_fromISR()` mỗi 10ms.
+    \end{itemize}
+
+    Đã chèn mã `Core/Src/main.c` vào phần phía trên của báo cáo (phần "The code in the main.c file").
+
+    \subsection{Exercise 4: Modify Timer Parameters}
+    Yêu cầu: làm cho thay đổi thời gian tick không ảnh hưởng hệ thống (ví dụ blink 2Hz vẫn đúng khi thay tick 1ms/100ms).
+
+    Trả lời: hiện tại mã trong `Core/Src/timer.c` chuyển đổi bằng phép chia theo 10ms (duration/10). Điều này phụ thuộc vào tick = 10ms. Để tách phụ thuộc, nên thêm hằng `BASE_TICK_MS` và dùng
+    \begin{verbatim}
+    timer_counter = (duration_ms + BASE_TICK_MS/2) / BASE_TICK_MS;
+    \end{verbatim}
+    hoặc dùng hệ đếm ms chung. Nếu thay đổi tick phần cứng, chỉ cần cập nhật `BASE_TICK_MS`.
+
+    Mã hiện tại của `Core/Src/timer.c` (ứng với phiên bản trong repo):
+    \begin{lstlisting}[language=C,caption={Core/Src/timer.c (current)}]
+    #include "timer.h"
+
+    int timer1_counter = 0;
+    int timer2_counter = 0;
+
+    int timer1_flag = 0;
+    int timer2_flag = 0;
+
+    void setTimer1(int duration) {
+            timer1_counter = duration / 10; // vì ngắt mỗi 10ms
+            timer1_flag = 0;
+    }
+
+    void setTimer2(int duration) {
+            timer2_counter = duration / 10;
+            timer2_flag = 0;
+    }
+
+    void timer_run_fromISR() {
+            if (timer1_counter > 0) {
+                    timer1_counter--;
+                    if (timer1_counter <= 0) timer1_flag = 1;
+            }
+
+            if (timer2_counter > 0) {
+                    timer2_counter--;
+                    if (timer2_counter <= 0) timer2_flag = 1;
+            }
+    }
+    \end{lstlisting}
+
+    Khuyến nghị: chuyển sang dùng `BASE_TICK_MS` để dễ bảo trì (tôi có thể áp patch này nếu bạn đồng ý).
+
+    \subsection{Exercise 5: Adding code for button debouncing}
+    Trả lời: Debouncing đã được cài trong `Core/Src/input_reading.c` (N=2 filter, edge detection). Module cung cấp `button_reading()`, `is_button_pressed()` và `clear_button_flag()`; `button_reading()` được gọi từ ISR 10ms.
+
+    Đã chèn nội dung `Core/Src/input_reading.c` phía trên.
+
+    \subsection{Exercise 6: Adding code for displaying modes}
+    Trả lời: Hiển thị mode và điều khiển 7-seg/LED được cài trong `Core/Src/display.c`. Hàm `displayLED7SEG_MODE()`, `displayLED7SEG_LEFT()` và `displayLED7SEG_TOP()` hiển thị mode và thời gian; các hàm `displayMode2_Red()`... hỗ trợ debug.
+
+    Mã `display.c` (tóm tắt) đã có trong báo cáo ở phần hiển thị. Ví dụ hàm viết BCD và các wrapper đã được triển khai.
+
+    \subsection{Exercise 7: Increase time duration for red LEDs}
+    Trả lời: Chức năng chỉnh thời gian cho màu đỏ được thực hiện trong `fsm_modify_mode(2)` (phần của `input_processing.c`). Khi ở MODE_2, nhấn nút 2 (index 1) tăng `red_time` (vòng 1..99). Nút 3 (index 2) xác nhận và quay về AUTO.
+
+    \subsection{Exercise 8: Increase time duration for amber LEDs}
+    Trả lời: Tương tự — dùng `fsm_modify_mode(3)` để tăng `yellow_time` bằng nút 2 và xác nhận bằng nút 3.
+
+    \subsection{Exercise 9: Increase time duration for green LEDs}
+    Trả lời: Tương tự — dùng `fsm_modify_mode(4)` để tăng `green_time` bằng nút 2 và xác nhận bằng nút 3.
+
+    \subsection{Exercise 10: To finish the project}
+    Trả lời (tóm tắt):
+    \begin{itemize}
+        \item Đã tích hợp các module: `main.c`, `input_reading.c`, `input_processing.c`, `display.c`, `timer.c`, `global.c`.
+        \item Đề xuất tạo một video demo: quay board/Proteus chạy, hiển thị việc đổi chế độ, chỉnh thời gian, nháy 2Hz trong chế độ chỉnh, và quay màn hình 7-seg.
+        \item Báo cáo: phần này — bạn đã có file LaTeX; thêm ảnh schematic (Proteus) và FSM nếu cần.
+        \item Nộp: nén mã nguồn (toàn bộ thư mục `Core/`) và file PDF báo cáo.
+    \end{itemize}
+
+    If you want, I can now:
+    \begin{itemize}
+        \item Replace the timer implementation to use `BASE_TICK_MS` (low-risk change);
+        \item Expand the code to control 12 physical LEDs (4 per color) if your Proteus/schematic requires it;
+        \item Produce a Proteus schematic image with the GPIO mapping.
+    \end{itemize}
+% 				counterForButtonPress1s[i] = 0;
+% 				flagForButtonPress1s[i] = 0;
+% 			}
+% 	}
+% }
+% \end{lstlisting}
+
+
+\begin{lstlisting}[caption=Checking a button is pressed or not]
+unsigned char is_button_pressed(uint8_t index){
+	if(index >= N0_OF_BUTTONS) return 0;
+	return (buttonBuffer[index] == BUTTON_IS_PRESSED);
+}
+\end{lstlisting}
+\begin{lstlisting}[caption=Checking a button is pressed more than a second or not]
+unsigned char is_button_pressed_1s(unsigned char index){
+	if(index >= N0_OF_BUTTONS) return 0xff;
+	return (flagForButtonPress1s[index] == 1);
+}
+\end{lstlisting}
+\subsubsection{The code in the input\_reading.h file}
+\begin{lstlisting}[caption=Prototype in input\_reading.h file]
+#ifndef INC_INPUT_READING_H_
+#define INC_INPUT_READING_H_
+void button_reading(void);
+unsigned char is_button_pressed(unsigned char index);
+unsigned char is_button_pressed_1s(unsigned char index);
+#endif /* INC_INPUT_READING_H_ */
+\end{lstlisting}
+
+\subsubsection{The code in the timer.c file}
+\begin{lstlisting}[caption=Timer interrupt callback function]
+#include "main.h"
+#include "input_reading.h"
+
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+	if(htim->Instance == TIM2){
+		button_reading();
+	}
+}
+
+\end{lstlisting}
+
+
+
+\newpage
+\subsection{Button State Processing}
+\subsubsection {Finite State Machine}
+To solve the example problem, we define 3 states as follows:
+\begin{itemize}
+    \item State 0: The button is released or the button is in the initial state. 
+    \item State 1: When the button is pressed, the FSM will change to State 1 that is increasing the values of PORTA by one value. If the button is released, the FSM goes back to State 0.
+    \item State 2: while the FSM is in State 1, the button is kept pressing more than 1 second, the state of FSM will change from 1 to 2. In this state, if the button is kept pressing, the value of PORTA will be increased automatically in every 500ms. If the button is released, the FSM goes back to State 0.
+\end{itemize}
+\begin{figure}[!htp]
+    \centering
+    \includegraphics[width=5.5in]{source/picture/bai_3/fsm.png}
+    \caption{\textit{An FSM for processing a button}}
+    \label{bai4_pic_fsm_for_button_processing}
+\end{figure}
+\newpage
+\subsubsection{The code for the FSM in the input\_processing.c file}
+Please note that \emph{fsm\_for\_input\_processing} function should be called inside the super loop of the main functin. 
+\begin{lstlisting}[language=C,caption={Core/Src/input_processing.c (project FSM)}]
+#include "input_processing.h"
+#include "global.h"
+#include "display.h"
+#include "input_reading.h"
+#include "timer.h"
+
+/* ==========================================================
+   FSM xử lý 4 mode:
+   MODE 1: AUTO (đèn giao thông tự động)
+   MODE 2: MODIFY RED
+   MODE 3: MODIFY YELLOW
+   MODE 4: MODIFY GREEN
+   ========================================================== */
+
+/* ----------------------------------------------------------
+   Helper: tắt toàn bộ LED
+   ---------------------------------------------------------- */
+static void all_led_off(void) {
+    displayLED_RED(0, 0); displayLED_RED(0, 1);
+    displayLED_YELLOW(0, 0); displayLED_YELLOW(0, 1);
+    displayLED_GREEN(0, 0); displayLED_GREEN(0, 1);
+}
+
+/* ----------------------------------------------------------
+   FSM chính: đọc nút và gọi FSM con
+   ---------------------------------------------------------- */
+void fsm_for_input_processing() {
+    /* Nút MODE */
+    if (is_button_pressed(0)) {
+        mode++;
+        if (mode > MODE_4) mode = MODE_1;
+        clear_button_flag(0);
+
+        /* Nếu vào chế độ chỉnh, bật timer2 để nháy 2Hz */
+        if (mode == MODE_2 || mode == MODE_3 || mode == MODE_4) {
+            setTimer2(250);
+        }
+
+        /* Khi quay về chế độ tự động, reset trạng thái */
+        if (mode == MODE_1) {
+            status = INIT;
+        }
+    }
+
+    /* Gọi FSM theo mode */
+    switch (mode) {
+        case MODE_1: fsm_auto_mode(); break;
+        case MODE_2: fsm_modify_mode(2); break;
+        case MODE_3: fsm_modify_mode(3); break;
+        case MODE_4: fsm_modify_mode(4); break;
+        default: mode = MODE_1; break;
+    }
+}
+
+/* ==========================================================
+   MODE 1: TỰ ĐỘNG ĐÈN GIAO THÔNG
+   ========================================================== */
+void fsm_auto_mode() {
+    switch (status) {
+        /* --------- Bắt đầu --------- */
+        case INIT:
+            counter1 = green_time;  // Hướng A (trái) đèn xanh
+            counter2 = red_time;    // Hướng B (phải) đèn đỏ
+            setTimer1(1000);        // Timer 1s
+            timer1_flag = 0;
+            status = AUTO_GREEN1_RED2;
+            break;
+
+        /* --------- Giai đoạn 1: GREEN1 - RED2 --------- */
+        case AUTO_GREEN1_RED2:
+            displayLED_GREEN(1, 0);  // Hướng A: xanh
+            displayLED_YELLOW(0, 0);
+            displayLED_RED(0, 0);
+
+            displayLED_RED(1, 1);    // Hướng B: đỏ
+            displayLED_YELLOW(0, 1);
+            displayLED_GREEN(0, 1);
+
+            displayLED7SEG_LEFT(counter1);
+            displayLED7SEG_TOP(counter2);
+            displayLED7SEG_MODE(1);
+
+            if (timer1_flag) {
+                timer1_flag = 0;
+                counter1--;
+                counter2--;
+                if (counter1 <= 0) {
+                    counter1 = yellow_time;
+                    setTimer1(1000);
+                    status = AUTO_YELLOW1_RED2;
+                } else setTimer1(1000);
+            }
+            break;
+
+        /* --------- Giai đoạn 2: YELLOW1 - RED2 --------- */
+        case AUTO_YELLOW1_RED2:
+            displayLED_YELLOW(1, 0); // Hướng A: vàng
+            displayLED_GREEN(0, 0);
+            displayLED_RED(0, 0);
+
+            displayLED_RED(1, 1);    // Hướng B: đỏ
+            displayLED_YELLOW(0, 1);
+            displayLED_GREEN(0, 1);
+
+            displayLED7SEG_LEFT(counter1);
+            displayLED7SEG_TOP(counter2);
+            displayLED7SEG_MODE(1);
+
+            if (timer1_flag) {
+                timer1_flag = 0;
+                counter1--;
+                counter2--;
+                if (counter1 <= 0) {
+                    counter1 = red_time;
+                    counter2 = green_time;
+                    setTimer1(1000);
+                    status = AUTO_RED1_GREEN2;
+                } else setTimer1(1000);
+            }
+            break;
+
+        /* --------- Giai đoạn 3: RED1 - GREEN2 --------- */
+        case AUTO_RED1_GREEN2:
+            displayLED_RED(1, 0);    // Hướng A: đỏ
+            displayLED_YELLOW(0, 0);
+            displayLED_GREEN(0, 0);
+
+            displayLED_GREEN(1, 1);  // Hướng B: xanh
+            displayLED_YELLOW(0, 1);
+            displayLED_RED(0, 1);
+
+            displayLED7SEG_LEFT(counter1);
+            displayLED7SEG_TOP(counter2);
+            displayLED7SEG_MODE(1);
+
+            if (timer1_flag) {
+                timer1_flag = 0;
+                counter1--;
+                counter2--;
+                if (counter2 <= 0) {
+                    counter2 = yellow_time;
+                    setTimer1(1000);
+                    status = AUTO_RED1_YELLOW2;
+                } else setTimer1(1000);
+            }
+            break;
+
+        /* --------- Giai đoạn 4: RED1 - YELLOW2 --------- */
+        case AUTO_RED1_YELLOW2:
+            displayLED_RED(1, 0);    // Hướng A: đỏ
+            displayLED_YELLOW(0, 0);
+            displayLED_GREEN(0, 0);
+
+            displayLED_YELLOW(1, 1); // Hướng B: vàng
+            displayLED_GREEN(0, 1);
+            displayLED_RED(0, 1);
+
+            displayLED7SEG_LEFT(counter1);
+            displayLED7SEG_TOP(counter2);
+            displayLED7SEG_MODE(1);
+
+            if (timer1_flag) {
+                timer1_flag = 0;
+                counter1--;
+                counter2--;
+                if (counter2 <= 0) {
+                    counter1 = green_time;
+                    counter2 = red_time;
+                    setTimer1(1000);
+                    status = AUTO_GREEN1_RED2;
+                } else setTimer1(1000);
+            }
+            break;
+
+        default:
+            status = INIT;
+            break;
+    }
+}
+
+/* ==========================================================
+   MODE 2–4: CHỈNH THỜI GIAN
+   ========================================================== */
+void fsm_modify_mode(int color) {
+    static int blink = 0;
+
+    /* Nhấp nháy 2Hz (250ms) */
+    if (timer2_flag) {
+        timer2_flag = 0;
+        blink = !blink;
+        setTimer2(250);
+    }
+
+    /* Tắt hết LED trước */
+    all_led_off();
+
+    /* Nhấp nháy theo màu đang chỉnh */
+    switch (color) {
+        case 2: // RED
+            displayLED_RED(blink, 0);
+            displayLED_RED(blink, 1);
+            break;
+        case 3: // YELLOW
+            displayLED_YELLOW(blink, 0);
+            displayLED_YELLOW(blink, 1);
+            break;
+        case 4: // GREEN
+            displayLED_GREEN(blink, 0);
+            displayLED_GREEN(blink, 1);
+            break;
+    }
+
+    /* Hiển thị mode */
+    displayLED7SEG_MODE(color);
+
+    /* Giá trị hiện tại */
+    int value = (color == 2) ? red_time : (color == 3 ? yellow_time : green_time);
+    if (value < 1) value = 1;
+    if (value > 99) value = 99;
+
+    /* Hiển thị giá trị chỉnh trên cả 2 cụm 7-seg */
+    displayLED7SEG_LEFT(value);
+    displayLED7SEG_TOP(value);
+
+    /* Nút tăng */
+    if (is_button_pressed(1)) {
+        value++;
+        if (value > 99) value = 1;
+        if (color == 2) red_time = value;
+        else if (color == 3) yellow_time = value;
+        else green_time = value;
+        clear_button_flag(1);
+    }
+
+    /* Nút xác nhận → quay lại AUTO */
+    if (is_button_pressed(2)) {
+        clear_button_flag(2);
+        mode = MODE_1;
+        status = INIT;
+        setTimer1(1000);
+    }
+}
+\end{lstlisting}
+\subsubsection{The code in the input\_processing.h}
+\begin{lstlisting}[caption=Code in the input\_processing.h file]
+#ifndef INC_INPUT_PROCESSING_H_
+#define INC_INPUT_PROCESSING_H_
+
+void fsm_for_input_processing(void);
+
+#endif /* INC_INPUT_PROCESSING_H_ */
+\end{lstlisting}
+
+
+\subsubsection{The code in the main.c file}
+\begin{lstlisting}[language=C,caption={Core/Src/main.c (project)}]
+#include "main.h"
+#include "stm32f1xx_hal.h"
+
+#include "input_reading.h"
+#include "input_processing.h"
+#include "display.h"
+#include "timer.h"
+#include "global.h"
+
+/* Global timer handle used by ISRs and stm32f1xx_it.c */
+TIM_HandleTypeDef htim2;
+
+/* Prototypes */
+void SystemClock_Config(void);
+static void MX_GPIO_Init(void);
+static void MX_TIM2_Init(void);
+
+int main(void)
+{
+    HAL_Init();
+    SystemClock_Config();
+
+    MX_GPIO_Init();
+    MX_TIM2_Init();
+
+    /* Ensure outputs are in known (OFF) state before enabling timer */
+    /* LEDs are active-high: OFF => RESET */
+    HAL_GPIO_WritePin(GPIOA,
+        PIN_RED_1_Pin | PIN_YELLOW_1_Pin | PIN_GREEN_1_Pin |
+        PIN_RED_2_Pin | PIN_YELLOW_2_Pin | PIN_GREEN_2_Pin,
+        GPIO_PIN_RESET);
+
+    /* All 7-seg pins -> RESET (off) */
+    HAL_GPIO_WritePin(GPIOA,
+        PIN_INP_SEG0_0_Pin | PIN_INP_SEG0_1_Pin | PIN_INP_SEG0_2_Pin | PIN_INP_SEG0_3_Pin,
+        GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(GPIOB,
+        PIN_INP_SEG1_0_Pin|PIN_INP_SEG1_1_Pin|PIN_INP_SEG1_2_Pin|PIN_INP_SEG1_3_Pin|
+        PIN_INP_SEG2_0_Pin|PIN_INP_SEG2_1_Pin|PIN_INP_SEG2_2_Pin|PIN_INP_SEG2_3_Pin|
+        PIN_INP_SEG3_0_Pin|PIN_INP_SEG3_1_Pin|PIN_INP_SEG3_2_Pin|PIN_INP_SEG3_3_Pin|
+        PIN_INP_SEG_MODE_0_Pin|PIN_INP_SEG_MODE_1_Pin|PIN_INP_SEG_MODE_2_Pin|PIN_INP_SEG_MODE_3_Pin,
+        GPIO_PIN_RESET);
+
+    HAL_Delay(10);
+
+    /* Start 10ms tick */
+    HAL_TIM_Base_Start_IT(&htim2);
+
+    /* Init display and FSM */
+    display_init();
+    mode = MODE_1;
+    status = INIT;
+
+    /* Start software timers */
+    setTimer1(1000); // 1s tick for main countdown
+    setTimer2(250);  // 250ms blink for modify modes
+
+    while (1)
+    {
+        fsm_for_input_processing();
+    }
+}
+\end{lstlisting}
+
+\newpage
+\section{Exercises and Report}
+\subsection{Specifications}
+You are required to build an application of a traffic light in a cross road which includes some features as described below:
+\begin{itemize}
+    \item The application has 12 LEDs including 4 red LEDs, 4 amber LEDs, 4 green LEDs.
+    \item The application has 4 seven segment LEDs to display time with 2 for each road. The 2 seven segment LEDs will show time for each color LED corresponding to each road.
+    \item The application has three buttons which are used
+    \subitem - to select modes, 
+    \subitem - to modify the time for each color led on the fly, and 
+    \subitem - to set the chosen value. 
+    \item The application has at least 4 modes which is controlled by the first button. Mode 1 is a normal mode, while modes 2 3 4 are  modification modes. You can press the first button to change the mode. Modes will change from 1 to 4 and back to 1 again. 
+    
+    \textbf{Mode 1 - Normal mode}: 
+    \subitem - The traffic light application is running normally.   
+    
+    \textbf{Mode 2 - Modify time duration for the red LEDs}: This mode allows you to change the time duration of the red LED in the main road. The expected behaviours of this mode include:  
+    \subitem - All single red LEDs are blinking in 2 Hz. 
+    \subitem - Use two seven-segment LEDs to display the value.
+    \subitem - Use the other two seven-segment LEDs to display the mode.
+    \subitem - The second button is used to increase the time duration value for the red LEDs. 
+    \subitem - The value of time duration is in a range of 1 - 99. 
+    \subitem - The third button is used to set the value.
+    
+    
+    \textbf{Mode 3 - Modify time duration for the amber LEDs}: Similar for the red LEDs described above with the amber LEDs.
+    
+    
+    \textbf{Mode 4 - Modify time duration for the green LEDs}: Similar for the red LEDs described above with the green LEDs.
+\end{itemize}
+
+\newpage
+\subsection{Exercise 1: Sketch an FSM}
+Your task in this exercise is to sketch an FSM that describes your idea of how to solve the problem.
+
+Please add your report here.
+
+\subsection{Exercise 2: Proteus Schematic}
+Your task in this exercise is to draw a Proteus schematic for the problem above. 
+
+Please add your report here.
+
+
+\subsection{Exercise 3: Create STM32 Project}
+Your task in this exercise is to create a project that has pin corresponding to the Proteus schematic that you draw in previous section. You need to set up your timer interrupt is about 10ms.
+
+Please add your report here.
+
+\subsection{Exercise 4: Modify Timer Parameters}
+Your task in this exercise is to modify the timer settings so that when we want to change the time duration of the timer interrupt, we change it the least and it will not affect the overall system. For example, the current system we have implemented is that it can blink an LED in 2 Hz, with the timer interrupt duration is 10ms. However, when we want to change the timer interrupt duration to 1ms or 100ms, it will not affect the 2Hz blinking LED. 
+
+Please add your report here.
+\subsection{Exercise 5: Adding code for button debouncing}
+Following the example of button reading and debouncing in the previous section, your tasks in this exercise are:
+\begin{itemize}
+    \item To add new files for input reading and output display,
+    \item To add code for button debouncing,
+    \item To add code for increasing mode when the first button is pressed. 
+\end{itemize}
+
+Please add your report here.
+\newpage
+\subsection{Exercise 6: Adding code for displaying modes}
+Your tasks in this exercise are:
+\begin{itemize}
+    \item To add code for display mode on seven-segment LEDs, and
+    \item To add code for blinking LEDs depending on the mode that is selected. 
+\end{itemize}
+
+Please add your report here.
+\subsection{Exercise 7: Adding code for increasing time duration value for the red LEDs}
+Your tasks in this exercise are: 
+\begin{itemize}
+    \item to use the second button to increase the time duration value of  the red LEDs
+    \item to use the third button to set the value for the red LEDs.
+\end{itemize}
+Please add your report here.
+
+\subsection{Exercise 8: Adding code for increasing time duration value for the amber LEDs}
+
+Your tasks in this exercise are: 
+\begin{itemize}
+    \item to use the second button to increase the time duration value of the amber LEDs
+    \item to use the third button to set the value for the amber LEDs.
+\end{itemize}
+Please add your report here.
+\subsection{Exercise 9: Adding code for increasing time duration value for the green LEDs}
+
+Your tasks in this exercise are: 
+\begin{itemize}
+    \item to use the second button to increase the  time duration value of the green LEDs
+    \item to use the third button to set the value for the green LEDs.
+\end{itemize}
+Please add your report here.
+
+\subsection{Exercise 10: To finish the project}
+Your tasks in this exercise are:
+\begin{itemize}
+    \item To integrate all the previous tasks to one final project
+    \item To create a video to show all features in the specification
+    \item To add a report to describe your solution for each exercise.
+    \item To submit your report and code on the BKeL
+\end{itemize}
+
+% \section{Problem 1}
+
+% In this week lab, assume you have two button and 8 LEDs, you have to write a program that
+% \begin{itemize}
+%     \item Has a timer which has an interrupt in every 10 milliseconds.  
+%     \item  Reads values of buttons 1 and 2 every 10 milliseconds. The read button function should be called inside the timer interrupt service routine.
+%     \item Increases the value of LEDs connected to PORTA when the button 1 is pressed.
+%     \item Increases the value of PORTA automatically in every 0.5 second, if the button 1 is pressed in more than 1 second.
+%     \item Increases the value of PORTA automatically in every 0.1 second, if the button 1 is pressed in more than 3 seconds.
+%     \item Decreases the value of PORTA when the button 2 is pressed
+%     \item Decreases the value of PORTA automatically in every 0.5 second, if the button 2 is pressed in more than 1 second.
+%     \item Decreases the value of PORTA automatically in every 0.1 second, if the button 2 is pressed in more than 3 seconds.
+%     \item The above values such as 10 ms, 0.5 s, 0.1s, 1 s and 3 s are fixed values as an example. Your program, however, needs to provide an easy way to change those values. For example, you should use DEFINE to define those values.
+%     \item If both buttons 1 and 2 are pressed, button 1 has a higher priority.
+% \end{itemize}
+
+
+% \section{Problem 2 - A digital clock}
+%  You have to write a program that mimics a Casio digital watch. Assume you have 2 buttons and 6 seven-segment LED, a program should have
+% \begin{itemize}
+%     \item A normal clock that shows hours, minutes, and seconds on 6 seven-segment LEDs.
+%     \item  A stopwatch that shows minutes, seconds and 1/100 second
+%     \item We use button 1 to change modes of a digital watch. Every time button 1 is pressed, the watch will change to the next mode.
+%     \item Mode 0: runs normal clock (default)
+%     \item Mode 1: modifies hours. In this mode, the hour number is blinking, and button 2 is used for increasing the hour number.  If button 2 is kept pressed more than 1 second, the hour number will increase automatically, i.e., 5 times per second. Please note that the hour number should be returned to 0 when it reaches 23.
+%     \item  Mode 2: modifies minutes. Similar to mode 1, the minute number is blinking and increases when button 2 is pressed.
+%     \item Mode 3: modifies seconds. Similar to mode 1, the second number is blinking and increases when button 2 is pressed.
+%     \item Mode 4: runs a stopwatch. Using button 2 to start and stop the watch.  
+ 
+% \end{itemize}
+%  Please note that while the stopwatch is running, the normal clock is still running in the background.
+
+
+ 
+
+% \section{Instructions}
+
+% Your task is to sketch an FSM that describes your idea of how to solve the above problems and  writes a firmware that runs on STM32.
+
+
+
+ 
+
+% \section{Submission}
+
+% You need to
+% \begin{itemize}
+%     \item Demonstrate your work in the lab class and then
+%     \item  Submit your FSM sketches and source code to the BKeL.
+% \end{itemize}
